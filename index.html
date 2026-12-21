@@ -14,7 +14,6 @@
       flex-direction: column;
     }
 
-    /* Панель настройки Firebase (показывается только если не задан URL) */
     .config-bar {
       background: #312e81;
       padding: 10px 16px;
@@ -34,7 +33,6 @@
       color: #fff;
     }
 
-    /* Панель кухни (смартфон) */
     .topbar {
       background: #1e293b;
       padding: 12px 16px;
@@ -86,12 +84,7 @@
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
     }
 
-    /* Таблица */
-    .table-wrap {
-      flex: 1;
-      padding: 16px;
-      overflow-x: auto;
-    }
+    .table-wrap { flex: 1; padding: 16px; overflow-x: auto; }
     table {
       width: 100%;
       min-width: 720px;
@@ -143,7 +136,6 @@
     .empty { text-align: center; padding: 48px 20px; color: #94a3b8; font-size: 20px; }
     .status-note { font-size: 13px; color: #94a3b8; padding: 0 16px 10px; }
 
-    /* Режим зала */
     body.hall-mode .topbar,
     body.hall-mode .config-bar,
     body.hall-mode .actions-col,
@@ -159,9 +151,9 @@
 <body>
 
   <div class="config-bar" id="configBar">
-    <span>Firebase URL:</span>
-    <input type="text" id="dbUrlInput" placeholder="https://ВАШ-ПРОЕКТ-default-rtdb.firebaseio.com">
-    <button class="btn btn-add" onclick="saveDbUrl()">Сақтау</button>
+    <span>Apps Script URL:</span>
+    <input type="text" id="dbUrlInput" placeholder="https://script.google.com/macros/s/.../exec">
+    <button class="btn btn-add" onclick="saveGasUrl()">Сақтау</button>
   </div>
 
   <div class="topbar">
@@ -198,15 +190,16 @@
     const isHallMode = role === 'hall';
     if (isHallMode) document.body.classList.add('hall-mode');
 
-    const DB_KEY = 'fastfood_firebase_db_url';
+    const DB_KEY = 'fastfood_gas_url';
     const LOCAL_KEY = 'fastfood_orders_fallback_kk';
-    let dbUrl = (params.get('db') || localStorage.getItem(DB_KEY) || '').replace(/\/+$/, '');
-    document.getElementById('dbUrlInput').value = dbUrl;
+    let gasUrl = (params.get('api') || localStorage.getItem(DB_KEY) || '').trim();
+    let pollTimer = null;
 
-    // Обновляем ссылку на зал с сохранением db в параметрах
+    document.getElementById('dbUrlInput').value = gasUrl;
+
     const hallLink = document.getElementById('hallLink');
     if (hallLink) {
-      hallLink.href = dbUrl ? `?role=hall&db=${encodeURIComponent(dbUrl)}` : '?role=hall';
+      hallLink.href = gasUrl ? `?role=hall&api=${encodeURIComponent(gasUrl)}` : '?role=hall';
     }
 
     let orders = [];
@@ -215,12 +208,13 @@
     let soundEnabled = false;
     let audioCtx = null;
 
-    function saveDbUrl() {
-      const val = document.getElementById('dbUrlInput').value.trim().replace(/\/+$/, '');
-      localStorage.setItem(DB_KEY, val);
+    function saveGasUrl() {
+      const input = document.getElementById('dbUrlInput');
+      gasUrl = (input ? input.value : '').trim();
+      localStorage.setItem(DB_KEY, gasUrl);
       const nextUrl = new URL(window.location.href);
-      if (val) nextUrl.searchParams.set('db', val);
-      else nextUrl.searchParams.delete('db');
+      if (gasUrl) nextUrl.searchParams.set('api', gasUrl);
+      else nextUrl.searchParams.delete('api');
       window.location.href = nextUrl.toString();
     }
 
@@ -240,41 +234,70 @@
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       }
       syncSoundButtons();
-      if (soundEnabled) playChime();
+      if (soundEnabled) playAirportChime();
     }
 
-    function playChime() {
+    // Әуежай хабарландыруының жұмсақ 3 ноталы қоңырауы (жаңғырықпен)
+    function playAirportChime() {
       if (!soundEnabled || !audioCtx) return;
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+
       const now = audioCtx.currentTime;
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(660, now);
-      osc.frequency.setValueAtTime(880, now + 0.18);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.25, now + 0.05);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start(now);
-      osc.stop(now + 0.8);
+      const notes = [
+        { freq: 587.33, offset: 0.00, dur: 1.35, gain: 0.22 }, // D5
+        { freq: 783.99, offset: 0.26, dur: 1.45, gain: 0.20 }, // G5
+        { freq: 987.77, offset: 0.52, dur: 2.10, gain: 0.24 }  // B5
+      ];
+
+      // Қысқа жасанды реверберация (залдағы хабарландыру әсері)
+      const delay = audioCtx.createDelay(1.0);
+      delay.delayTime.setValueAtTime(0.22, now);
+      const feedback = audioCtx.createGain();
+      feedback.gain.setValueAtTime(0.28, now);
+      const wetGain = audioCtx.createGain();
+      wetGain.gain.setValueAtTime(0.35, now);
+
+      delay.connect(feedback);
+      feedback.connect(delay);
+      delay.connect(wetGain);
+      wetGain.connect(audioCtx.destination);
+
+      notes.forEach(n => {
+        const osc = audioCtx.createOscillator();
+        const overtone = audioCtx.createOscillator();
+        const env = audioCtx.createGain();
+        const overtoneEnv = audioCtx.createGain();
+
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n.freq, now + n.offset);
+
+        overtone.type = 'triangle';
+        overtone.frequency.setValueAtTime(n.freq * 2, now + n.offset);
+
+        env.gain.setValueAtTime(0.0001, now + n.offset);
+        env.gain.exponentialRampToValueAtTime(n.gain, now + n.offset + 0.03);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + n.offset + n.dur);
+
+        overtoneEnv.gain.setValueAtTime(0.0001, now + n.offset);
+        overtoneEnv.gain.exponentialRampToValueAtTime(n.gain * 0.16, now + n.offset + 0.02);
+        overtoneEnv.gain.exponentialRampToValueAtTime(0.0001, now + n.offset + 0.45);
+
+        osc.connect(env);
+        overtone.connect(overtoneEnv);
+        env.connect(audioCtx.destination);
+        env.connect(delay);
+        overtoneEnv.connect(audioCtx.destination);
+
+        osc.start(now + n.offset);
+        overtone.start(now + n.offset);
+        osc.stop(now + n.offset + n.dur + 0.05);
+        overtone.stop(now + n.offset + 0.5);
+      });
     }
 
-    function announceOrder(name, number) {
+    function announceOrder() {
       if (!soundEnabled) return;
-      playChime();
-      setTimeout(() => {
-        if (!('speechSynthesis' in window)) return;
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(`${name}, № ${number}-шы тапсырыс дайын.`);
-        const voices = window.speechSynthesis.getVoices();
-        const kkVoice = voices.find(v => v.lang.toLowerCase().includes('kk'));
-        const ruVoice = voices.find(v => v.lang.toLowerCase().includes('ru'));
-        utterance.voice = kkVoice || ruVoice || null;
-        utterance.lang = (kkVoice || ruVoice)?.lang || 'kk-KZ';
-        utterance.rate = 0.95;
-        window.speechSynthesis.speak(utterance);
-      }, 650);
+      playAirportChime();
     }
 
     function escapeHtml(str) {
@@ -322,7 +345,7 @@
             <div class="actions">
               ${order.status === 'preparing'
                 ? `<button class="btn btn-ready" onclick="markReady(${order.id})">Дайын ✓</button>`
-                : `<button class="btn btn-repeat" onclick="repeatVoice(${order.id})" title="Қайта айту">🔊</button>`
+                : `<button class="btn btn-repeat" onclick="repeatChime(${order.id})" title="Қоңырауды қайталау">🔔</button>`
               }
               <button class="btn btn-del" onclick="removeOrder(${order.id})" title="Өшіру">✕</button>
             </div>
@@ -337,16 +360,17 @@
       localStorage.setItem(LOCAL_KEY, JSON.stringify(orders));
       render();
 
-      if (!dbUrl) return;
+      if (!gasUrl) return;
       try {
-        await fetch(`${dbUrl}/orders.json`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(orders)
+        await fetch(gasUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ orders })
         });
-        document.getElementById('syncStatus').textContent = 'Firebase арқылы синхрондалды';
+        document.getElementById('syncStatus').textContent = 'Google Кесте арқылы жіберілді';
       } catch (e) {
-        document.getElementById('syncStatus').textContent = 'Желі қатесі (жергілікті сақталды)';
+        document.getElementById('syncStatus').textContent = 'Жіберу қатесі (жергілікті сақталды)';
       }
     }
 
@@ -358,35 +382,73 @@
         isFirstLoad = false;
         return;
       }
+      let hasNewReady = false;
       nextOrders.forEach(order => {
         if (order.status === 'ready' && !announcedIds.has(order.id)) {
           announcedIds.add(order.id);
-          sessionStorage.setItem('announced_ready_ids', JSON.stringify([...announcedIds]));
-          announceOrder(order.name, order.number);
+          hasNewReady = true;
         }
+      });
+      if (hasNewReady) {
+        sessionStorage.setItem('announced_ready_ids', JSON.stringify([...announcedIds]));
+        announceOrder();
+      }
+    }
+
+    function fetchJsonp(url) {
+      return new Promise((resolve, reject) => {
+        const cbName = 'tabloCb_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+        const script = document.createElement('script');
+        const timer = setTimeout(() => {
+          cleanup();
+          reject(new Error('timeout'));
+        }, 8000);
+
+        function cleanup() {
+          clearTimeout(timer);
+          delete window[cbName];
+          if (script.parentNode) script.parentNode.removeChild(script);
+        }
+
+        window[cbName] = data => {
+          cleanup();
+          resolve(data);
+        };
+        script.onerror = () => {
+          cleanup();
+          reject(new Error('script_error'));
+        };
+        script.src = `${url}${url.includes('?') ? '&' : '?'}callback=${cbName}&_=${Date.now()}`;
+        document.body.appendChild(script);
       });
     }
 
     function startRealtimeSync() {
-      if (!dbUrl) {
+      if (pollTimer) clearInterval(pollTimer);
+
+      if (!gasUrl) {
         orders = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]');
-        document.getElementById('syncStatus').textContent = 'Firebase URL енгізілмеген (тек осы құрылғы)';
+        document.getElementById('syncStatus').textContent = 'Apps Script URL енгізілмеген';
         render();
         return;
       }
 
-      const es = new EventSource(`${dbUrl}/orders.json`);
-      es.addEventListener('put', e => {
-        const payload = JSON.parse(e.data);
-        const data = Array.isArray(payload.data) ? payload.data.filter(Boolean) : [];
-        orders = data;
-        checkNewReadyVoices(orders);
-        render();
-        document.getElementById('syncStatus').textContent = 'Тікелей байланыс қосулы (Firebase)';
-      });
-      es.onerror = () => {
-        document.getElementById('syncStatus').textContent = 'Қайта қосылуда...';
-      };
+      async function pull() {
+        try {
+          const res = await fetchJsonp(gasUrl);
+          if (res && res.ok && Array.isArray(res.orders)) {
+            orders = res.orders;
+            checkNewReadyVoices(orders);
+            render();
+            document.getElementById('syncStatus').textContent = 'Тікелей байланыс қосулы (Google Кесте)';
+          }
+        } catch (_) {
+          document.getElementById('syncStatus').textContent = 'Байланыс үзілді, қайта тексерілуде...';
+        }
+      }
+
+      pull();
+      pollTimer = setInterval(pull, 2500);
     }
 
     function addOrder() {
@@ -418,16 +480,13 @@
 
     function markReady(id) {
       const nextOrders = orders.map(o => o.id === id ? { ...o, status: 'ready' } : o);
-      const target = nextOrders.find(o => o.id === id);
       writeOrders(nextOrders);
-      if (!isHallMode && target) announceOrder(target.name, target.number);
+      if (!isHallMode) announceOrder();
     }
 
-    function repeatVoice(id) {
-      const target = orders.find(o => o.id === id);
-      if (!target) return;
+    function repeatChime() {
       if (!soundEnabled) toggleSound();
-      announceOrder(target.name, target.number);
+      else announceOrder();
     }
 
     function removeOrder(id) {
@@ -444,10 +503,6 @@
       const el = document.getElementById(id);
       if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') addOrder(); });
     });
-
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
-    }
 
     syncSoundButtons();
     startRealtimeSync();
